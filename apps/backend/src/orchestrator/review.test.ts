@@ -112,6 +112,29 @@ describe('failure handling', () => {
   });
 });
 
+describe('recommendation agent outage', () => {
+  it('keeps the specialists\' findings, never approves, and marks the run degraded', async () => {
+    const llm: LlmClient = {
+      name: 'rec-down',
+      async generateJson({ prompt }) {
+        if (prompt.includes('AGENT: recommendation')) throw new Error('503 high demand');
+        return { summary: 'ok', issues: [], confidence: 0.95, data: prompt.includes('AGENT: document_completeness')
+          ? { missingDocuments: [], expiredDocuments: [], completenessScore: 1 }
+          : prompt.includes('AGENT: identity_consistency')
+            ? { nameMatches: true, dobMatches: true, missingIdentityFields: [], identityExpired: false }
+            : { riskLevel: 'low', flags: [] } };
+      },
+    };
+    const d = await review('clean', 'human_review_on_exception', { llm });
+    expect(d.steps.filter((s) => s.agentName === 'recommendation')).toHaveLength(3);
+    expect(d.run.recommendation).toBe('refer'); // a clean case, but we cannot approve without the recommender
+    expect(d.run.degraded).toBe(true);
+    expect(d.run.rationale!.keyFactors.length).toBeGreaterThan(0); // findings preserved, not discarded
+    expect(d.run.status).toBe('awaiting_approval'); // exception-only mode still routes it to a human
+    expect(d.audit.some((a) => a.eventType === 'recommendation_fallback')).toBe(true);
+  });
+});
+
 describe('guardrails beat the LLM', () => {
   it('a hallucinated "approve" on a sanctions hit is overridden to reject and audited', async () => {
     const real = byScenario('sanction_hit').caseData;

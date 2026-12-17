@@ -1,5 +1,5 @@
 import type { Recommendation } from '@onboarding/shared';
-import type { SpecialistResults } from './recommendation';
+import { heuristicRecommendation, type SpecialistResults } from './recommendation';
 
 /**
  * Deterministic policy applied AFTER the recommendation agent. The LLM proposes; these
@@ -41,12 +41,18 @@ export function applyGuardrails(rec: Recommendation, results: SpecialistResults)
   return { recommendation: out, overrides };
 }
 
-/** Used when the recommendation agent itself failed: safest possible outcome. */
+/**
+ * Used when the recommendation agent itself is unavailable. The specialist findings are still
+ * valid, so we summarise them with the deterministic rules instead of discarding them, but the
+ * outcome can never be an approval and the run is always marked degraded.
+ */
 export function fallbackRecommendation(error: string, results: SpecialistResults): Recommendation {
-  const failed = Object.values(results).some((r) => r && !r.ok);
+  const base = heuristicRecommendation(results);
   return {
-    decision: 'refer', confidence: 0,
-    rationale: `Recommendation agent unavailable (${error}); referred to a human reviewer.`,
-    keyFactors: [], degraded: failed || true,
+    ...base,
+    decision: base.decision === 'approve' ? 'refer' : base.decision,
+    confidence: Math.min(base.confidence, 0.5),
+    rationale: `Recommendation agent unavailable (${error.slice(0, 120)}); rule-based summary of specialist findings, referred for human review. ${base.rationale}`,
+    degraded: true,
   };
 }

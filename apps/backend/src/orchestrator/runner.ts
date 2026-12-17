@@ -53,7 +53,7 @@ export async function executeWithRetry<T>(
         eventType: willRetry ? 'agent_retry' : 'agent_failed',
         detail: { attempt, maxAttempts, kind: incomplete ? 'invalid_output' : 'error', error: lastError.slice(0, 500) },
       });
-      if (willRetry) await sleep(ctx.config.retryBackoffMs * attempt);
+      if (willRetry) await sleep(ctx.config.retryBackoffMs * 2 ** (attempt - 1)); // exponential: 1s, 2s, 4s... (LLM 429/503s need real breathing room)
     }
   }
   return { ok: false, error: lastError, attempts: maxAttempts };

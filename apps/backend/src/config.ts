@@ -18,7 +18,7 @@ export const ConfigSchema = z.object({
 export type AppConfig = z.infer<typeof ConfigSchema> & { retryBackoffMs: number };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
-  return { ...ConfigSchema.parse(env), retryBackoffMs: 500 };
+  return { ...ConfigSchema.parse(env), retryBackoffMs: 1000 };
 }
 
 /** Load repo-root .env (server entry only; tests build config explicitly). */

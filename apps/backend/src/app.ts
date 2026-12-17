@@ -10,6 +10,8 @@ const wrap = (fn: RequestHandler): RequestHandler => (req, res, next) => {
   Promise.resolve(fn(req, res, next)).catch(next);
 };
 
+const isUuid = (v: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+
 export function createApp(deps: StartReviewDeps, opts: { frontendOrigin: string }) {
   const app = express();
   app.use(cors({ origin: opts.frontendOrigin }));
@@ -24,7 +26,8 @@ export function createApp(deps: StartReviewDeps, opts: { frontendOrigin: string 
   }));
 
   app.get('/api/cases/:id', wrap(async (req, res) => {
-    const c = await deps.repo.getCase(String(req.params.id));
+    const id = String(req.params.id);
+    const c = isUuid(id) ? await deps.repo.getCase(id) : null;
     if (!c) { res.status(404).json({ error: 'case not found' }); return; }
     res.json(c);
   }));
@@ -43,7 +46,8 @@ export function createApp(deps: StartReviewDeps, opts: { frontendOrigin: string 
   }));
 
   app.get('/api/reviews/:id', wrap(async (req, res) => {
-    const d = await deps.repo.getRunDetail(String(req.params.id));
+    const id = String(req.params.id);
+    const d = isUuid(id) ? await deps.repo.getRunDetail(id) : null;
     if (!d) { res.status(404).json({ error: 'review not found' }); return; }
     res.json(d);
   }));
@@ -51,7 +55,9 @@ export function createApp(deps: StartReviewDeps, opts: { frontendOrigin: string 
   app.post('/api/reviews/:runId/actions/:actionId/decision', wrap(async (req, res) => {
     const body = ApprovalDecisionRequestSchema.parse(req.body);
     const runId = String(req.params.runId);
-    await decideAction(deps.repo, runId, String(req.params.actionId), body);
+    const actionId = String(req.params.actionId);
+    if (!isUuid(runId) || !isUuid(actionId)) throw new ActionError('action not found for this run', 404);
+    await decideAction(deps.repo, runId, actionId, body);
     res.json(await deps.repo.getRunDetail(runId));
   }));
 
