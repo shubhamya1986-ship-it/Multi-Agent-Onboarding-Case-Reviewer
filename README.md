@@ -11,6 +11,27 @@ execution trace and audit log.
 **Stack:** React + Vite + TypeScript · Node.js + Express + TypeScript · PostgreSQL (Docker) ·
 LangGraph.js · Google Gemini (`gemini-2.5-flash`) · Zod (shared FE/BE) · Vitest
 
+## About
+
+Onboarding a bank customer means checking several independent things: are the documents complete, does the
+ID match what the customer declared, and does screening show financial-crime risk? Doing this by hand is
+slow, and handing it to a single LLM prompt is opaque and unsafe.
+
+This project splits the review into **specialised agents** that each own one question, run **in parallel**,
+and hand back **typed, validated findings**. A recommendation agent turns those findings into a decision,
+deterministic **guardrails** make sure the model can never approve something it shouldn't, and a **policy
+layer** decides whether a human must authorise the resulting action. Every step is persisted, so a reviewer
+can see exactly why a decision was made.
+
+**What you can do with it**
+
+- Pick one of 5 synthetic onboarding cases and run a review.
+- Watch the three specialist agents run, retry and finish; see their findings and confidence.
+- Read the recommendation (approve / reject / refer) and the factors behind it.
+- Switch between two autonomy modes and approve or decline the proposed action as a human reviewer.
+- Force an agent to fail to see graceful degradation. A clean case gets referred instead of approved.
+- Inspect the execution trace and the append-only audit log.
+
 ## Quick start
 
 Prerequisites: Node 20+, Docker.
@@ -28,6 +49,47 @@ npm test                        # 30 tests, no Docker or API key needed
   deterministic rule-based implementation, so the whole app and test-suite work offline.
 - **Reset the database:** `npm run db:reset`. Init scripts in `db/init/` only run on a *fresh* volume.
 - Database schema: `db/init/01-schema.sql`. Seed data: `db/init/02-seed.sql`.
+
+### Command reference
+
+Run all commands from the repository root.
+
+| Command | What it does |
+|---|---|
+| `cp .env.example .env` | Create your local config (first time only; Windows PowerShell: `Copy-Item .env.example .env`) |
+| `npm install` | Install dependencies for all workspaces |
+| `npm run db:up` | Start PostgreSQL in Docker (creates schema + seed on first run) |
+| `npm run db:reset` | Destroy the DB volume and recreate it from `db/init` (wipes all runs) |
+| `npm run dev:backend` | Start the API with auto-reload on http://localhost:4000 |
+| `npm run dev:frontend` | Start the UI on http://localhost:5173 |
+| `npm test` | Run all 30 Vitest tests (no Docker or API key required) |
+| `npm run typecheck` | Type-check shared, backend and frontend |
+| `npm run build -w apps/frontend` | Type-check and produce a production frontend build |
+| `docker compose down` | Stop PostgreSQL (data is kept in the volume) |
+| `docker compose exec postgres psql -U onboarding -d onboarding_reviewer` | Open a SQL shell |
+
+**Typical first run** (three terminals after install):
+
+```bash
+npm run db:up          # terminal 1 (returns immediately)
+npm run dev:backend    # terminal 1 or 2
+npm run dev:frontend   # terminal 3, then open http://localhost:5173
+```
+
+Check the backend is healthy and which agents it uses: `curl http://localhost:4000/api/health`
+(`{"ok":true,"agents":"mock"}` or `"gemini:gemini-2.5-flash"`).
+
+### Configuration (`.env`)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `POSTGRES_*`, `DATABASE_URL` | see `.env.example` | Database credentials and connection string |
+| `BACKEND_PORT` / `FRONTEND_ORIGIN` | `4000` / `http://localhost:5173` | API port and the one allowed CORS origin |
+| `GEMINI_API_KEY` | *(empty)* | Empty means mock agents are used |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Model name |
+| `USE_MOCK_LLM` | `false` | `true` forces deterministic mock agents even if a key is set |
+| `AGENT_MAX_RETRIES` / `AGENT_TIMEOUT_MS` | `2` / `30000` | Retry count and per-attempt timeout |
+| `AUTO_APPROVE_CONFIDENCE` | `0.85` | Threshold for auto-execution in exception-only mode |
 
 ### Sample cases (`db/init/02-seed.sql`)
 
@@ -48,15 +110,69 @@ React (Vite)  ──HTTP/JSON──▶  Express API  ──▶  Orchestrator (La
                        cases · review_runs · agent_steps · actions · audit_log
 ```
 
+### File structure
+
 ```
-packages/shared     Zod schemas = the contracts (case data, agent outputs, recommendation, API DTOs)
-apps/backend
-  agents/           specialist definitions, recommendation agent, guardrails
-  orchestrator/     LangGraph workflow, retry runner, policy gate, action execution
-  repo/             Repo interface + PgRepo (prod) + MemoryRepo (tests)
-  llm/              LlmClient port + Gemini adapter
-apps/frontend       case picker, run console, findings, trace, approval panel
-db/init             schema + seed
+.
+├── .env.example                 Template for all configuration (copy to .env)
+├── docker-compose.yml           PostgreSQL 16 with healthcheck; runs db/init on first start
+├── package.json                 npm workspaces + root scripts (db, dev, test, typecheck)
+├── tsconfig.base.json           Shared strict TypeScript settings
+├── vitest.config.ts             Test runner config (covers all workspaces)
+│
+├── db/init/
+│   ├── 01-schema.sql            Tables: cases, review_runs, agent_steps, actions, audit_log (+ append-only trigger)
+│   └── 02-seed.sql              The 5 synthetic sample cases
+│
+├── packages/shared/             Contracts shared by frontend and backend
+│   └── src/
+│       ├── case.ts              Case data schemas (customer, identity, address, employment, documents, screening)
+│       ├── agents.ts            Typed agent outputs (discriminated union on `agent`)
+│       ├── review.ts            Recommendation, autonomy modes, actions, request schemas
+│       ├── api.ts               HTTP response DTOs
+│       └── seed.test.ts         Test: seed SQL stays valid against the contracts
+│
+├── apps/backend/src/
+│   ├── index.ts                 Server entry: config, DB pool, Gemini-or-mock selection
+│   ├── app.ts                   Express routes, validation, error handling
+│   ├── config.ts                Environment parsing with Zod
+│   ├── agents/
+│   │   ├── types.ts             Agent definition shape + system prompt preamble
+│   │   ├── documentCompleteness.ts   Specialist: required documents present/valid
+│   │   ├── identityConsistency.ts    Specialist: name/DOB match, ID validity
+│   │   ├── riskIndicator.ts          Specialist: sanctions, PEP, adverse media, jurisdiction
+│   │   ├── registry.ts          Name → agent lookup
+│   │   ├── runSpecialist.ts     Runs one specialist (LLM or deterministic) through the retry runner
+│   │   ├── recommendation.ts    Recommendation agent + rule-based baseline
+│   │   └── guardrails.ts        Deterministic overrides applied after the LLM
+│   ├── orchestrator/
+│   │   ├── graph.ts             LangGraph workflow (parallel fan-out, join, policy gate)
+│   │   ├── runner.ts            Timeout, retry, output validation, step persistence
+│   │   ├── policy.ts            Autonomy modes: the only place autonomy is granted
+│   │   ├── actions.ts           Action execution and human decisions (idempotent)
+│   │   ├── review.ts            Starts a run and executes the graph in the background
+│   │   ├── context.ts           Per-run context passed explicitly (no globals)
+│   │   └── *.test.ts            Workflow, failure-handling and policy tests
+│   ├── repo/
+│   │   ├── types.ts             Repo interface (persistence port)
+│   │   ├── pgRepo.ts            PostgreSQL implementation
+│   │   └── memoryRepo.ts        In-memory implementation used by tests
+│   ├── llm/
+│   │   ├── types.ts             LlmClient interface
+│   │   └── gemini.ts            Gemini adapter (JSON mode, temperature 0)
+│   └── testing.ts               Test helpers (loads the real seed SQL)
+│
+└── apps/frontend/src/
+    ├── main.tsx / App.tsx       App shell: case list, controls, polling
+    ├── api.ts                   Fetch client; validates responses with shared Zod schemas
+    ├── lib.ts (+ lib.test.ts)   Collapses step logs into one view per agent
+    ├── styles.css
+    └── components/
+        ├── CaseDetails.tsx      Case data view
+        ├── AgentCard.tsx        Per-agent status and findings
+        ├── Outcome.tsx          Recommendation, basis and executable action
+        ├── ApprovalPanel.tsx    Human approve/decline
+        └── Timeline.tsx         Execution trace and audit log
 ```
 
 **Frontend/backend separation:** the frontend only talks to `/api/*` and validates every response with
