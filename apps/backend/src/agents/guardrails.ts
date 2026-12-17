@@ -1,0 +1,52 @@
+import type { Recommendation } from '@onboarding/shared';
+import type { SpecialistResults } from './recommendation';
+
+/**
+ * Deterministic policy applied AFTER the recommendation agent. The LLM proposes; these
+ * rules have the final word on safety-critical outcomes, so a hallucination or prompt
+ * injection can never turn a sanctions hit or a failed check into an approval.
+ */
+export function applyGuardrails(rec: Recommendation, results: SpecialistResults): { recommendation: Recommendation; overrides: string[] } {
+  const out: Recommendation = { ...rec, keyFactors: [...rec.keyFactors] };
+  const overrides: string[] = [];
+  const all = Object.values(results);
+  const failed = all.some((r) => r && !r.ok);
+  const outputs = all.flatMap((r) => (r && r.ok ? [r.value] : []));
+  const issues = outputs.flatMap((o) => o.issues);
+
+  const sanctions = outputs.some((o) => o.agent === 'risk_indicator' && o.data.flags.includes('sanctions_hit'));
+  if (sanctions && out.decision !== 'reject') {
+    overrides.push(`sanctions_hit forces reject (agent proposed ${out.decision})`);
+    out.decision = 'reject';
+    out.rationale = `Sanctions hit: policy requires rejection. ${out.rationale}`;
+    out.confidence = Math.max(out.confidence, 0.95);
+  }
+
+  if (failed) {
+    out.degraded = true;
+    if (out.decision === 'approve') {
+      overrides.push('agent failure forces refer (never approve on incomplete evidence)');
+      out.decision = 'refer';
+      out.rationale = `Review is incomplete because a specialist agent failed. ${out.rationale}`;
+    }
+    out.confidence = Math.min(out.confidence, 0.5);
+  }
+
+  const blocking = issues.some((i) => i.severity === 'high' || i.severity === 'critical');
+  if (out.decision === 'approve' && blocking) {
+    overrides.push('unresolved high/critical issue forces refer');
+    out.decision = 'refer';
+    out.rationale = `Unresolved high-severity findings. ${out.rationale}`;
+  }
+  return { recommendation: out, overrides };
+}
+
+/** Used when the recommendation agent itself failed: safest possible outcome. */
+export function fallbackRecommendation(error: string, results: SpecialistResults): Recommendation {
+  const failed = Object.values(results).some((r) => r && !r.ok);
+  return {
+    decision: 'refer', confidence: 0,
+    rationale: `Recommendation agent unavailable (${error}); referred to a human reviewer.`,
+    keyFactors: [], degraded: failed || true,
+  };
+}

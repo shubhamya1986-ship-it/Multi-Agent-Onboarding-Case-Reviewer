@@ -38,6 +38,8 @@ export const RunStatusSchema = z.enum(['running', 'awaiting_approval', 'complete
 export const StartReviewRequestSchema = z.object({
   caseId: z.string().uuid(),
   autonomyMode: AutonomyModeSchema,
+  /** Demo/test hook: force one specialist to fail so graceful degradation can be shown. Ignored in production. */
+  simulateFailure: SpecialistAgentNameSchema.optional(),
 });
 
 export const ApprovalDecisionRequestSchema = z.object({
